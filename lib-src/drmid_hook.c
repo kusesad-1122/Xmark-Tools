@@ -767,8 +767,25 @@ static void drmid_init_once(void) {
     }
     LOGI("found %zu libcrypto.so instance(s)", n);
 
+    /*
+     * v2.9.4c: 回退为只 hook 第一个实例。
+     * v2.9.4 曾对全部实例循环 hook，但 g_real_update/g_tramp 是全局单例——
+     * 后一个实例的安装会覆盖前者的 trampoline 指针，导致实例#1 被补丁的
+     * SHA256_Final 跳到实例#2 的原始实现上执行。若两个实例的 BoringSSL
+     * 版本不同（vendor 份 vs APEX 份很常见），SHA256_CTX 布局不一致会直接
+     * 堆损坏 —— 表现为游戏启动读 DRM ID 时 HAL 崩溃循环。
+     * 要安全支持多实例需按实例生成独立替换函数（运行时代码生成），
+     * 收益比不高：Widevine HAL 实际调用的始终是它 DT_NEEDED 链上链接的
+     * 那一份 —— 即 maps 里地址最低、最先加载的实例。只 hook 它即可，
+     * 后续实例跳过并记录日志。
+     */
     for (size_t i = 0; i < n; i++) {
         install_for_one(inst[i].lo, inst[i].path);
+        if (g_hooked > 0) {
+            LOGI("instance %zu skipped (first instance already hooked; "
+                 "multi-instance needs per-instance trampolines)", i);
+            break;
+        }
     }
     LOGI("done hooked %zu libcrypto instance(s)", g_hooked);
 }
